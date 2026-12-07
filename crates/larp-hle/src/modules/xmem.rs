@@ -721,6 +721,16 @@ impl Placeholders {
         self.0.get(&base) == Some(&len)
     }
 
+    /// Whether a placeholder is known to start at `at`.
+    fn starts(&self, at: usize) -> bool {
+        self.0.contains_key(&at)
+    }
+
+    /// Whether a placeholder is known to end at `at`.
+    fn ends(&self, at: usize) -> bool {
+        self.0.range(..at).next_back().is_some_and(|(&start, &len)| start + len == at)
+    }
+
     /// Forgets the placeholders known to meet `[base, base + len)`.
     fn forget(&mut self, base: usize, len: usize) {
         let end = base + len;
@@ -1415,11 +1425,29 @@ fn lift(physical: &mut Physical, at: usize) {
 /// placeholders that hold them, which makes the range's ends placeholder
 /// ends, and those between are joined. Whether it is one now. None of that
 /// asks the server anything under Wine.
+///
+/// An end of the range known to be a placeholder's end already is not split
+/// out first. A view lifted to be joined leaves a placeholder of exactly its
+/// range ([`lift`]), so a page that joins the view before it finds the
+/// range's start known: at one frame reset the title mapped 28,700 pages one
+/// by one, each joining the view before it, and each join split a first page
+/// out that the joining put back. If the join fails without a split the
+/// belief was wrong, and the range is joined with both, as it was before.
 fn join(physical: &mut Physical, base: usize, len: usize) -> bool {
     if physical.placeholders.exact(base, len) {
         return true;
     }
-    for edge in [base, base + len - PAGE] {
+    let known = [physical.placeholders.starts(base), physical.placeholders.ends(base + len)];
+    join_split(physical, base, len, known) || (known != [false; 2] && join_split(physical, base, len, [false; 2]))
+}
+
+/// [`join`] with the range's first and last page split out, but for the
+/// ends `spared` (the start, the end).
+fn join_split(physical: &mut Physical, base: usize, len: usize, spared: [bool; 2]) -> bool {
+    for (edge, spared) in [base, base + len - PAGE].into_iter().zip(spared) {
+        if spared {
+            continue;
+        }
         // SAFETY: splits a placeholder around one page (failing harmlessly
         // when the page is the whole placeholder); acts only on
         // placeholders.
