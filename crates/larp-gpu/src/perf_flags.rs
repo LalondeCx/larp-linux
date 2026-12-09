@@ -57,6 +57,12 @@ pub(crate) fn opt_release_held() -> bool {
     )
 }
 
+/// Whether to install the title's native fence wait detour on supported builds.
+pub fn opt_fence_wait() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_OPT_FENCE_WAIT", "title fence wait")
+}
+
 /// Off unless set to `1`: an experiment kept for A/B runs.
 #[inline]
 fn env_opt_in(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
