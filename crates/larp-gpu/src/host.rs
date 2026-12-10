@@ -14701,12 +14701,8 @@ impl Host {
         match made {
             Ok(()) => Some((
                 buffer.inspect(|b| {
-                    crate::hostmem::committed(pool, &reported_heap, b);
-                    if let Some(heap) = &placed_heap {
-                        crate::residency::set_heap(&self.device, heap, crate::residency::Priority::Elevated);
-                    } else {
-                        crate::residency::set_resource(&self.device, b, crate::residency::Priority::Elevated);
-                    }
+                    crate::hostmem::committed(pool, &heap, b);
+                    crate::residency::set_resource(&self.device, b, crate::residency::Priority::Elevated);
                     note_buffer("mapped in the card's memory", b, size);
                 })?,
                 data.cast(),
