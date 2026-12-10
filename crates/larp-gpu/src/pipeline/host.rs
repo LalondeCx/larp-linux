@@ -627,8 +627,6 @@ impl HostPipeline {
         let mut ranges: Vec<Box<D3D12_DESCRIPTOR_RANGE1>> = Vec::new();
         let mut samplers = Vec::new();
         let mut bound = Vec::new();
-        // Where the driver keeps the static samplers (`super::samplers`).
-        let mut places = Vec::new();
         // On AMD, place every stage's user-data root constants ahead of all
         // root views so hot per-draw constants stay in the first user-data
         // SGPRs instead of spilling behind another stage's descriptors.
