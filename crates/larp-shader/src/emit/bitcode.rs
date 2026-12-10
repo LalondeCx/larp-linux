@@ -1701,7 +1701,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod discard_tests {
     use super::*;
 
     #[test]
