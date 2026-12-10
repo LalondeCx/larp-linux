@@ -43,6 +43,7 @@
 use std::collections::HashMap;
 
 use super::{
+    FxHashMap,
     Attr, Bin, Cast, Const, Func, MdDef, Module, Op, Term, Ty, TypeDef, V, for_each_operand, pred,
     successors,
 };
