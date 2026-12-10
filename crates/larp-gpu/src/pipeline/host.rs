@@ -5,6 +5,7 @@
 //! user data, root views for the title's root views, static samplers for
 //! the immediate samplers, and directly indexed heaps.
 
+use std::sync::OnceLock;
 use std::ffi::{CStr, CString};
 use std::sync::Arc;
 
