@@ -53,10 +53,18 @@ const FACTORY: Guid = Guid::new(
 );
 const E_NOINTERFACE: HRESULT = 0x8000_4002_u32 as i32;
 const E_OUTOFMEMORY: HRESULT = 0x8007_000E_u32 as i32;
+const E_FAIL: HRESULT = 0x8000_4005_u32 as i32;
 /// `HRESULT_FROM_WIN32(ERROR_HANDLE_EOF)`: the source ends early.
 const END_OF_FILE: HRESULT = 0x8007_0026_u32 as i32;
 /// `HRESULT_FROM_WIN32(ERROR_INVALID_DATA)`: a bad compressed stream.
 const INVALID_DATA: HRESULT = 0x8007_000D_u32 as i32;
+/// What a request reports when running it panicked on a worker
+/// (`execute_guarded`, `landed_guarded`): the worker fails it with this
+/// rather than dying and leaving its lane's staging held, its status
+/// unwritten and `close_lane` waiting on its `running` set forever.
+/// `E_FAIL`: the panic is a fault on our side, not something wrong with
+/// the title's request, so it is not reported as `E_INVALIDARG`.
+const WORKER_PANICKED: HRESULT = E_FAIL;
 
 type Out = *mut *mut c_void;
 
@@ -666,21 +674,87 @@ fn run_merged(jobs: &mut [Job]) -> Vec<Result<(), HRESULT>> {
     results
 }
 
-/// Runs one job's request into its destination.
+/// Runs one job's request into its destination, catching any panic in `execute`
+/// or `larp_gpu::mips::landed` so the worker survives to `Lanes::finish`.
 fn run_one(job: &mut Job) -> Result<(), HRESULT> {
     stats::started(job.queued);
-    let result = execute(&job.request, job.into.as_ref());
+    let mut result = execute_guarded(job, execute);
     // A read into a mip handle's transient buffer: its bytes are in
     // (or failed), and the buffer it completes is detiled and its copy
     // queued here, before the status entry after it is written
     // (`Lanes::finish`): a view the title writes after the status never
     // names a level whose copy is not queued. Its hold on the buffer's
     // memory goes with it.
-    if let Some(into) = job.into.take() {
-        larp_gpu::mips::landed(into, result.is_ok());
+    let landed_panicked = match job.into.take() {
+        Some(into) => landed_guarded(job, into, result.is_ok(), larp_gpu::mips::landed),
+        None => false,
+    };
+    if landed_panicked && result.is_ok() {
+        result = Err(WORKER_PANICKED);
     }
     stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
     result.map(drop)
+}
+
+/// `execute` with its panic caught: the request fails
+/// ([`WORKER_PANICKED`], said here) and this worker lives to its
+/// `finish` in `work`.
+fn execute_guarded(
+    job: &Job,
+    execute: fn(&Request, Option<&Destination>) -> Result<Served, HRESULT>,
+) -> Result<Served, HRESULT> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute(&job.request, job.into.as_ref()))) {
+        Ok(result) => result,
+        Err(payload) => {
+            tracing::error!(
+                lane = job.lane,
+                seq = job.seq,
+                options = format_args!("{:#x}", job.request.options),
+                offset = job.request.offset,
+                source_size = job.request.source_size,
+                destination_size = job.request.destination_size,
+                intermediate_size = job.request.intermediate_size,
+                tag = job.request.tag,
+                name = text(job.request.name),
+                panic = panic_text(&*payload),
+                hr = format_args!("{:#010x}", WORKER_PANICKED as u32),
+                "dstorage: request panicked; failing it and keeping the worker"
+            );
+            Err(WORKER_PANICKED)
+        }
+    }
+}
+
+/// `larp_gpu::mips::landed` with its panic caught (and said): whether
+/// it panicked. As in [`execute_guarded`], no scheduler lock is held.
+fn landed_guarded(job: &Job, into: Destination, ok: bool, landed: fn(Destination, bool)) -> bool {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| landed(into, ok))) {
+        Ok(()) => false,
+        Err(payload) => {
+            tracing::error!(
+                lane = job.lane,
+                seq = job.seq,
+                ok,
+                destination_size = job.request.destination_size,
+                name = text(job.request.name),
+                panic = panic_text(&*payload),
+                hr = format_args!("{:#010x}", WORKER_PANICKED as u32),
+                "dstorage: landing a read panicked; failing the request and keeping the worker"
+            );
+            true
+        }
+    }
+}
+
+/// A caught panic's message, for the log.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_owned()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown".to_owned()
+    }
 }
 
 /// How often the merge counts are said, in seconds.
