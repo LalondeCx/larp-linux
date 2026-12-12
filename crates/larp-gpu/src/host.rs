@@ -13413,6 +13413,7 @@ impl Meter {
         self.plots.frame();
         crate::overlay::perf::frame();
         crate::cardzones::frame();
+        long_frame();
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -16029,4 +16030,40 @@ mod fullscreen_tests {
     }
 }
 
-#[inline]
+/// Logs a single breakdown line whenever a frame takes 50 ms or more from the
+/// present before it, so hitches can be correlated with surrounding log lines.
+fn long_frame() {
+    static LAST: Mutex<Option<(std::time::Instant, [u64; 6])>> = Mutex::new(None);
+    static TOLD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::Instant::now();
+    let counts = [
+        SUBMISSION_US[0].load(Ordering::Relaxed),
+        SUBMISSION_US[1].load(Ordering::Relaxed),
+        PREPARING[0].load(Ordering::Relaxed),
+        PREPARING[1].load(Ordering::Relaxed),
+        COPY_BACK[0].load(Ordering::Relaxed),
+        COPY_BACK[1].load(Ordering::Relaxed),
+    ];
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, before)) = last.replace((now, counts)) {
+        let ms = now.duration_since(at).as_secs_f64() * 1000.0;
+        if ms >= 50.0 && TOLD.fetch_add(1, Ordering::Relaxed) < 5000 {
+            let d: Vec<u64> = counts
+                .iter()
+                .zip(before)
+                .map(|(&c, b)| if c >= b { c - b } else { c })
+                .collect();
+            let round2 = |v: f64| (v * 100.0).round() / 100.0;
+            tracing::info!(
+                ms = round2(ms),
+                preparing_ms = round2(d[0] as f64 / 1000.0),
+                gpu_wait_ms = round2(d[1] as f64 / 1000.0),
+                copy_ms = round2(d[2] as f64 / 1000.0),
+                copy_mb = round2(d[3] as f64 / 1e6),
+                copy_back_ms = round2(d[4] as f64 / 1000.0),
+                copy_back_mb = round2(d[5] as f64 / 1e6),
+                "long frame"
+            );
+        }
+    }
+}
