@@ -225,6 +225,10 @@ pub fn run(
     // Mouse and keyboard (`LARP_MNK=1`): the mouse camera hook, before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::mousehook::install(image.base()) };
+    // A fixed benchmark route (`LARP_BENCH_ROUTE=downtown|drive`, off without
+    // it): the game's script tick hooked to take the player along.
+    // SAFETY: the image stays mapped and nothing of it has run yet.
+    unsafe { larp_loader::bench_route::apply_asked(image.base(), image.info().size_of_image as usize) };
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),

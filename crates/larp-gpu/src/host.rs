@@ -13413,6 +13413,7 @@ impl Meter {
         self.plots.frame();
         crate::overlay::perf::frame();
         crate::cardzones::frame();
+        larp_core::bench::note_drawn_total(crate::draw::drawn());
         long_frame();
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {
@@ -13877,7 +13878,8 @@ impl Host {
         }
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
-        let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
+        let last = crate::bench::due();
+        let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame) || last;
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         if crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now) {
             p.meter.frame(p.hwnd);
@@ -13968,6 +13970,14 @@ impl Host {
             // The layer's panel over the frame, if one shows.
             let overlay =
                 if crate::overlay::shown() { crate::overlay::record(self, list, &back, format, width, height) } else { None };
+            let shot = if last {
+                to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                let shot = crate::bench::read_back(&self.device, list, &back);
+                to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                shot
+            } else {
+                None
+            };
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
             // Diagnostics: rows for the pass recorder's flash detector.
@@ -13996,6 +14006,9 @@ impl Host {
             }
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
+            }
+            if last {
+                crate::bench::finish(shot);
             }
             {
                 // Frame generation paces its own presents.
@@ -14352,6 +14365,10 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
 pub(crate) fn presented(result: windows::core::HRESULT) {
     crate::overlay::perf::presented();
     if result.0 == 0 {
+        crate::bench::presented(|| {
+            let vram = host().and_then(|h| h.video_memory()).map_or(0, |m| m[1]);
+            (vram, crate::bench::process_memory().0)
+        });
         return;
     }
     static SAID: Mutex<Vec<i32>> = Mutex::new(Vec::new());

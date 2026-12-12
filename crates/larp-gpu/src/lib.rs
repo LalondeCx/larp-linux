@@ -50,6 +50,7 @@ mod shows;
 #[cfg(feature = "diagnostics")]
 pub mod tableslots;
 pub mod bvh;
+mod bench;
 pub mod dlss;
 pub mod dlssfg;
 pub mod ffx;

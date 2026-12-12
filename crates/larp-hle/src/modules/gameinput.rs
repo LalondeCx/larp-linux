@@ -657,7 +657,7 @@ impl Hub {
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
         stats::poll_begins();
-        let (pads, keys) = {
+        let (mut pads, mut keys) = {
             let asked = Instant::now();
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
@@ -675,6 +675,22 @@ impl Hub {
             stats::poll_host(wait, typed.elapsed());
             (pads, keys)
         };
+        if larp_core::bench::presses_enter() {
+            if let Some(Some(pad0)) = pads.first_mut() {
+                pad0.buttons |= A;
+            }
+            if !keys.iter().any(|k| k.virtual_key == 0x0D) {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                    MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
+                };
+                keys.push(KeyState {
+                    // SAFETY: plain query.
+                    scan_code: unsafe { MapVirtualKeyW(0x0D, MAPVK_VK_TO_VSC_EX) },
+                    virtual_key: 0x0D,
+                    ..Default::default()
+                });
+            }
+        }
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
         let (pads, keys) = held_at_menu(menu_input(pads, perf_key(keys)));
