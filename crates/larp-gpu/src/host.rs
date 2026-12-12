@@ -15305,18 +15305,12 @@ impl Drop for Switched {
     }
 }
 
-/// Borderless window style: strips the overlapped frame, and under Wine/Proton
-/// also sets `WS_POPUP` so Wayland/KWin/Hyprland compositors treat it as a true
-/// borderless fullscreen surface without altering native Windows DWM
-/// Direct/Composed Flip style bits.
-fn borderless_style(style: isize, wine: bool) -> isize {
+/// Borderless window style: strips the overlapped frame without setting
+/// `WS_POPUP`, which breaks X11/XWayland focus (`GetForegroundWindow` / F9 / F10)
+/// under Wine/Proton.
+fn borderless_style(style: isize) -> isize {
     let frame = WS_OVERLAPPEDWINDOW.0 as isize;
-    let stripped = style & !frame;
-    if wine {
-        stripped | (WS_POPUP.0 as isize)
-    } else {
-        stripped
-    }
+    style & !frame
 }
 
 /// Restored windowed style: takes the saved style but preserves the window's
@@ -15363,7 +15357,7 @@ fn switch_borderless(hwnd: HWND) {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let edges = (WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE).0 as isize;
-        SetWindowLongPtrW(hwnd, GWL_STYLE, borderless_style(style, on_wine()));
+        SetWindowLongPtrW(hwnd, GWL_STYLE, borderless_style(style));
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !edges);
         let m = monitor.rcMonitor;
         // Only trim 1px off borderless height when the swap chain exceeds the monitor's
@@ -15882,19 +15876,13 @@ mod fullscreen_tests {
     use super::*;
 
     #[test]
-    fn borderless_style_drops_frame_sets_popup_only_on_wine_and_is_idempotent() {
+    fn borderless_style_drops_frame_without_popup_and_is_idempotent() {
         let initial = (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize;
-        let wine = borderless_style(initial, true);
-        assert_eq!(wine & (WS_OVERLAPPEDWINDOW.0 as isize), 0);
-        assert_ne!(wine & (WS_POPUP.0 as isize), 0);
-        assert_ne!(wine & (WS_VISIBLE.0 as isize), 0);
-        assert_eq!(borderless_style(wine, true), wine);
-
-        let native = borderless_style(initial, false);
-        assert_eq!(native & (WS_OVERLAPPEDWINDOW.0 as isize), 0);
-        assert_eq!(native & (WS_POPUP.0 as isize), 0);
-        assert_ne!(native & (WS_VISIBLE.0 as isize), 0);
-        assert_eq!(borderless_style(native, false), native);
+        let stripped = borderless_style(initial);
+        assert_eq!(stripped & (WS_OVERLAPPEDWINDOW.0 as isize), 0);
+        assert_eq!(stripped & (WS_POPUP.0 as isize), 0);
+        assert_ne!(stripped & (WS_VISIBLE.0 as isize), 0);
+        assert_eq!(borderless_style(stripped), stripped);
     }
 
     #[test]
@@ -15985,9 +15973,7 @@ mod fullscreen_tests {
             );
             assert!(IsWindowVisible(hwnd).as_bool(), "borderless window must be visible");
             assert_eq!(bl_style & (WS_OVERLAPPEDWINDOW.0 as isize), 0, "overlapped frame must be stripped");
-            if on_wine() {
-                assert_ne!(bl_style & (WS_POPUP.0 as isize), 0, "Wine borderless must set WS_POPUP");
-            }
+            assert_eq!(bl_style & (WS_POPUP.0 as isize), 0, "borderless must not set WS_POPUP");
             let filled = (rc.right - rc.left, rc.bottom - rc.top)
                 == (monitor.rcMonitor.right - monitor.rcMonitor.left, monitor.rcMonitor.bottom - monitor.rcMonitor.top);
             println!("borderless fills monitor: {filled}");
