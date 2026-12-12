@@ -1,0 +1,16 @@
+[Desktop Entry]
+Name=LaLarp
+Comment=Launch, configure, build, and benchmark LaLarp (LarpPatched)
+Exec=xmemlauncher
+Icon=@APP_ID@
+Terminal=false
+Type=Application
+Categories=Game;
+Keywords=lalarp;larp;radv;amd;proton;launcher;game;
+StartupNotify=true
+DBusActivatable=false
+Actions=Play;
+
+[Desktop Action Play]
+Name=Play LaLarp Immediately
+Exec=xmemlauncher --play

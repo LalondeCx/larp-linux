@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="@PREFIX_PATH@">
+    <file preprocess="xml-stripblanks">@APP_ID@.metainfo.xml</file>
+    <file preprocess="xml-stripblanks">ui/window.ui</file>
+    <file alias="shortcuts-dialog.ui" preprocess="xml-stripblanks">ui/shortcuts-dialog.ui</file>
+    <file alias="style.css">ui/style.css</file>
+    <file alias="icons/scalable/apps/@APP_ID@.svg">icons/@APP_ID@.svg</file>
+    <file alias="icons/symbolic/apps/@APP_ID@-symbolic.svg">icons/@APP_ID@-symbolic.svg</file>
+  </gresource>
+</gresources>

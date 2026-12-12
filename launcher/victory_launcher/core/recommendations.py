@@ -1,0 +1,571 @@
+"""Hardware-tailored, strictly opt-in `run.conf` recommendation engine.
+
+Produces clear, plain-English recommendations with per-setting reasoning and
+hardware advisories (such as ReBAR disabled, non-AMD GPU, low system RAM, or
+6-core CPU / Ryzen 5800X3D / RDNA 4 cross-queue joining caveats). Recommendations are NEVER
+auto-applied to `run.conf` — the user always reviews them side-by-side and
+explicitly accepts or declines.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from victory_launcher.core.hardware import GpuArch, GpuVendor, HardwareProfile, RebarStatus
+from victory_launcher.core.run_conf import RunConfDocument
+
+SUPPORTED_RESOLUTIONS: tuple[tuple[int, int, str], ...] = (
+    (1280, 720, "1280x720"),
+    (1664, 936, "1664x936"),
+    (1920, 1080, "1920x1080"),
+    (2560, 1440, "2560x1440"),
+    (3840, 2160, "3840x2160"),
+)
+
+
+@dataclass(frozen=True)
+class HardwareAdvisory:
+    """Important hardware notice shown above recommendations."""
+
+    severity: str  # "error", "warning", "info"
+    title: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class SettingRecommendation:
+    """One recommended setting paired with the user's current `run.conf` value."""
+
+    key: str
+    recommended: str
+    current: str | None
+    reason: str
+
+    @property
+    def already_matches(self) -> bool:
+        return self.current == self.recommended
+
+
+@dataclass(frozen=True)
+class RecommendationPlan:
+    """Complete recommendation bundle for a detected `HardwareProfile`."""
+
+    profile: HardwareProfile
+    tier_label: str
+    advisories: tuple[HardwareAdvisory, ...]
+    recommendations: tuple[SettingRecommendation, ...]
+
+    @property
+    def actionable_changes(self) -> list[SettingRecommendation]:
+        """Recommendations that actually differ from the user's current `run.conf`."""
+        return [r for r in self.recommendations if not r.already_matches]
+
+    def to_edits(self, selected_keys: set[str] | None = None) -> dict[str, str]:
+        """Build a `run.conf` edits dictionary for accepted recommendations."""
+        out: dict[str, str] = {}
+        for rec in self.recommendations:
+            if selected_keys is not None and rec.key not in selected_keys:
+                continue
+            out[rec.key] = rec.recommended
+        return out
+
+
+def needs_ui_plane_for_scaling(
+    *,
+    output: str | None,
+    console: str | None,
+    fsr: str | None,
+    ui_plane: str | None,
+) -> bool:
+    """Return True when the configured output is below 4K and needs `VICTORY_UI_PLANE=3840x2160`.
+
+    The engine's built-in split UI plane only auto-activates at 1920x1080 without host FSR
+    on Series X. Regular 1440p Series X play also defaults to a 4K plane via run.sh.
+    Other smaller outputs may still require an explicit plane.
+    """
+    if (ui_plane or "").strip().lower() == "3840x2160":
+        return False
+
+    out = (output or "").strip().lower()
+    cons = (console or "").strip().lower()
+    fsr_on = (fsr or "").strip().lower() not in ("", "0", "off", "false", "none")
+
+    if not out:
+        # Series S defaults to 1920x1080; with host FSR it still needs explicit 3840x2160.
+        return cons == "series-s" and fsr_on
+
+    if out == "3840x2160":
+        return False
+    if out == "2560x1440" and cons in ("", "series-x") and not (ui_plane or "").strip():
+        return False
+    if "x" not in out:
+        return False
+    try:
+        w_str, h_str = out.split("x", 1)
+        w, h = int(w_str), int(h_str)
+    except ValueError:
+        return False
+    if w >= 3840 and h >= 2160:
+        return False
+
+    # 1080p without host FSR on Series X already uses the engine's auto split plane unless forced 0.
+    if (w, h) == (1920, 1080) and not fsr_on and cons != "series-s":
+        return (ui_plane or "").strip() == "0"
+
+    return True
+
+
+SERIES_X_4K_MAX_RENDER_SCALE = 0.67
+
+
+def render_scale_exceeds_4k_budget(
+    *,
+    output: str | None,
+    console: str | None,
+    render_scale: str | None,
+) -> bool:
+    """Return True when `VICTORY_RENDER_SCALE` exceeds 0.67 at 4K on Series X.
+
+    Internal render sizes above 2560x1440 automatically expand Pool 2 (up to
+    3,223 MiB) and transient pages (up to 1,498 MiB), unlocking native 4K
+    (#1017) on GPUs with 16 GiB+ VRAM. Returns True so the UI can show a VRAM
+    advisory (or remind the user that Built-in Render Scale is inactive while
+    FSR 4 is enabled).
+    """
+    cons = (console or "").strip().lower()
+    if cons == "series-s":
+        return False
+
+    raw_scale = (render_scale or "").strip()
+    if not raw_scale:
+        return False
+    try:
+        scale = float(raw_scale)
+    except ValueError:
+        return False
+    if not (0.5 <= scale <= 1.0) or scale <= SERIES_X_4K_MAX_RENDER_SCALE:
+        return False
+
+    out = (output or "").strip().lower()
+    if not out:
+        return False
+    if out == "native":
+        return True
+    if "x" not in out:
+        return True
+    try:
+        w_str, h_str = out.split("x", 1)
+        w, h = int(w_str.strip()), int(h_str.strip())
+    except ValueError:
+        return True
+    return w > 2560 or h > 1440
+
+
+def normalize_output_resolution(detected: str, *, max_height: int = 2160) -> str:
+    """Map an arbitrary display resolution (e.g. 3440x1440) to the best supported 16:9 choice."""
+    if not detected or "x" not in detected:
+        return "2560x1440" if max_height >= 1440 else "1920x1080"
+    try:
+        _w_str, h_str = detected.lower().split("x", 1)
+        height = min(int(h_str), max_height)
+    except ValueError:
+        return "2560x1440" if max_height >= 1440 else "1920x1080"
+
+    # Choose the closest supported height not exceeding the display height (or 720p min).
+    chosen = SUPPORTED_RESOLUTIONS[0][2]
+    for _sw, sh, label in SUPPORTED_RESOLUTIONS:
+        if sh <= height:
+            chosen = label
+    return chosen
+
+
+def generate_recommendations(
+    profile: HardwareProfile,
+    doc: RunConfDocument | None = None,
+) -> RecommendationPlan:
+    """Compute hardware-tailored recommendations and advisories without modifying `run.conf`."""
+    gpu = profile.gpu
+    cpu = profile.cpu
+    ram_gib = profile.ram_gib
+    vram_gib = gpu.vram_mib / 1024.0
+    explicit = doc.explicit if doc is not None else {}
+
+    advisories: list[HardwareAdvisory] = []
+    recs: list[SettingRecommendation] = []
+
+    def add(key: str, value: str, reason: str) -> None:
+        recs.append(
+            SettingRecommendation(
+                key=key,
+                recommended=value,
+                current=explicit.get(key),
+                reason=reason,
+            )
+        )
+
+    # --- Hardware Advisories ---
+    if gpu.vendor in (GpuVendor.NVIDIA, GpuVendor.INTEL):
+        advisories.append(
+            HardwareAdvisory(
+                severity="error",
+                title=f"{gpu.vendor.value} GPU detected — AMD RADV required",
+                detail=(
+                    "VIctory-xmem patches AMD's RADV Vulkan driver for unified memory sharing. "
+                    "It does not run on NVIDIA or Intel graphics cards."
+                ),
+            )
+        )
+    elif gpu.is_integrated:
+        advisories.append(
+            HardwareAdvisory(
+                severity="warning",
+                title="Integrated GPU selected",
+                detail=(
+                    f"Detected {gpu.model}. Integrated graphics share system memory and will have limited performance; "
+                    "if you have a discrete AMD GPU, check that it is active and connected."
+                ),
+            )
+        )
+
+    if gpu.vendor is GpuVendor.AMD and gpu.rebar is RebarStatus.DISABLED:
+        advisories.append(
+            HardwareAdvisory(
+                severity="warning",
+                title="Resizable BAR appears to be OFF",
+                detail=(
+                    f"Only {gpu.vis_vram_mib} MiB of {gpu.vram_mib} MiB VRAM is CPU-visible. "
+                    "Enable 'Resizable BAR' / 'Above 4G Decoding' in your motherboard BIOS for much higher FPS."
+                ),
+            )
+        )
+
+    if gpu.arch is GpuArch.RDNA4:
+        advisories.append(
+            HardwareAdvisory(
+                severity="info",
+                title="AMD RDNA 4 (RX 9000 Series) detected",
+                detail=(
+                    "VIctory-xmem is measured on RDNA 3 (RX 7900 XT). On RDNA 4 (RX 9000), turning off "
+                    "Cross-Queue Submission Joining (VICTORY_CROSS_QUEUE_JOIN=0) prevents frame-rate drops."
+                ),
+            )
+        )
+
+    if 0 < ram_gib <= 18.5:
+        advisories.append(
+            HardwareAdvisory(
+                severity="warning",
+                title=f"Low system RAM ({profile.ram_gb_label})",
+                detail=(
+                    "VIctory uses 10+ GiB of RAM during play. Keeping staging linger at 0 MiB, lowering KEEP_FREE, "
+                    "and using the lighter streaming heap avoids Linux OOM crashes on 16 GB PCs."
+                ),
+            )
+        )
+
+    is_low_core_cpu = 0 < cpu.physical_cores <= 6
+    if cpu.is_5800x3d:
+        advisories.append(
+            HardwareAdvisory(
+                severity="info",
+                title="Ryzen 5800X3D family detected",
+                detail=(
+                    "Cross-queue submission joining is known to hurt frame rates on Ryzen 5800X3D setups — "
+                    "we recommend setting VICTORY_CROSS_QUEUE_JOIN=0."
+                ),
+            )
+        )
+    elif is_low_core_cpu:
+        advisories.append(
+            HardwareAdvisory(
+                severity="info",
+                title=f"{cpu.physical_cores}-core CPU detected",
+                detail=(
+                    f"Cross-queue submission joining can hurt frame rates on ≤6-core CPUs (detected {cpu.model}) — "
+                    "we recommend setting VICTORY_CROSS_QUEUE_JOIN=0."
+                ),
+            )
+        )
+
+    # --- Tier & Graphics Recommendations ---
+    if vram_gib >= 18.5 and gpu.arch in (GpuArch.RDNA3, GpuArch.RDNA4):
+        tier_label = "High-VRAM Enthusiast (20 GB+ AMD)"
+        target_res = normalize_output_resolution(profile.display_resolution, max_height=2160)
+        is_4k = target_res == "3840x2160"
+        preset = "high" if is_4k else "ultra"
+        rt_val = "0" if is_4k else "1"
+        add("CONSOLE", "series-x", f"Your {gpu.vram_gb_label} VRAM easily handles Xbox Series X assets.")
+        add(
+            "VICTORY_PRESET",
+            preset,
+            (
+                "High preset keeps 4K above 30 fps with ray tracing off."
+                if is_4k
+                else "Ultra preset gives full console detail with ray tracing on (~34 fps avg at 1440p on RX 7900 XT)."
+            ),
+        )
+        add("VICTORY_OUTPUT", target_res, f"Matches your {profile.display_resolution or target_res} display cleanly.")
+        add("VICTORY_FULLSCREEN", "1", "Borderless fullscreen avoids desktop compositor overhead.")
+        add("VICTORY_FULLSCREEN_RES", target_res, "Matches your output resolution for crisp scaling.")
+        add(
+            "VICTORY_FSR",
+            "balanced",
+            f"FSR 4 Balanced keeps {target_res} smooth with sharp image quality (requires ./setup.sh fsr4).",
+        )
+        add(
+            "VICTORY_BVH_BUILDER",
+            rt_val,
+            (
+                "Keeps ray tracing off at 4K to stay above 30 fps (switch to 1440p for smooth 30+ fps ray tracing)."
+                if is_4k
+                else "Ray tracing runs smoothly at 1440p FSR Balanced on 20 GB+ cards (turn off for 40+ fps)."
+            ),
+        )
+    elif vram_gib >= 14.5:
+        tier_label = "Mid-High VRAM (16 GB AMD)"
+        target_res = normalize_output_resolution(profile.display_resolution, max_height=1440)
+        fsr_tier = "quality" if target_res == "1920x1080" else "balanced"
+        preset = (
+            "high"
+            if any(m in gpu.model for m in ("7900", "7800", "6900", "6950", "6800", "9070"))
+            else "medium"
+        )
+        add("CONSOLE", "series-x", f"16 GB VRAM fits Series X with the '{preset}' preset.")
+        add("VICTORY_PRESET", preset, f"Balances visual detail and VRAM safety on {gpu.model} ({gpu.vram_gb_label}).")
+        add("VICTORY_OUTPUT", target_res, f"Targets {target_res} for stable frame times on 16 GB VRAM.")
+        add("VICTORY_FULLSCREEN", "1", "Borderless fullscreen avoids desktop overhead.")
+        add("VICTORY_FULLSCREEN_RES", target_res, "Matches output size.")
+        add("VICTORY_FSR", fsr_tier, f"FSR 4 {fsr_tier.title()} keeps 16 GB cards smooth at {target_res}.")
+        add("VICTORY_BVH_BUILDER", "0", "Keeps ray tracing off for higher FPS and extra VRAM headroom on 16 GB cards.")
+    elif vram_gib >= 9.5:
+        tier_label = "Midrange VRAM (10–12 GB AMD)"
+        target_res = normalize_output_resolution(profile.display_resolution, max_height=1440)
+        fsr_tier = "balanced" if target_res == "1920x1080" else "performance"
+        add("CONSOLE", "series-x", "Series X profile paired with Medium preset and Mip Drop fits 10–12 GB VRAM.")
+        add("VICTORY_PRESET", "medium", f"Reduces shadow and draw load to fit {gpu.vram_gb_label} VRAM.")
+        add("VICTORY_OUTPUT", target_res, f"Keeps pixel workload manageable on {gpu.vram_gb_label} VRAM.")
+        add("VICTORY_FULLSCREEN", "1", "Borderless fullscreen mode.")
+        add("VICTORY_FULLSCREEN_RES", target_res, "Matches output size.")
+        add("VICTORY_FSR", fsr_tier, f"FSR 4 {fsr_tier.title()} helps stay near 30 fps on 10–12 GB cards.")
+        add("VICTORY_BVH_BUILDER", "0", "Ray tracing needs more VRAM and GPU budget than 10–12 GB cards comfortably have.")
+        add("VICTORY_MIP_DROP", "1", "Drops the single sharpest streamed mip band to prevent VRAM thrashing on 10–12 GB GPUs.")
+    else:
+        tier_label = "Entry / Compact VRAM (≤8 GB)"
+        target_res = normalize_output_resolution(profile.display_resolution, max_height=1080)
+        add("CONSOLE", "series-s", "Xbox Series S profile cuts both VRAM and system RAM requirements substantially.")
+        add("VICTORY_PRESET", "low", "Low detail preset keeps GPU draw calls and VRAM within 8 GB limits.")
+        add("VICTORY_OUTPUT", target_res, "1080p maximum output matches Series S profile.")
+        add("VICTORY_FULLSCREEN", "1", "Borderless fullscreen mode.")
+        add("VICTORY_FULLSCREEN_RES", target_res, "Matches output size.")
+        add("VICTORY_FSR", "performance", "FSR 4 Performance maximizes FPS on compact GPUs.")
+        add("VICTORY_BVH_BUILDER", "0", "Ray tracing off for playable performance and VRAM safety.")
+        add("VICTORY_MIP_DROP", "1", "Saves critical VRAM on ≤8 GB cards.")
+
+    # --- HUD Scaling Below 4K ---
+    if target_res != "3840x2160":
+        add(
+            "VICTORY_UI_PLANE",
+            "3840x2160",
+            (
+                f"Keeps menus and HUD scaled properly below 4K ({target_res}); "
+                "explicitly setting it keeps scaling consistent across launch and benchmark profiles."
+            ),
+        )
+
+    # --- Frame Pacing ---
+    add(
+        "VICTORY_FRAME_INTERVAL_MS",
+        "33.333",
+        "Caps at a steady ~30 fps for smoother frame pacing during play (switch to 10 or 0 for uncapped runs).",
+    )
+
+    # --- CPU & Queue Scheduling ---
+    if cpu.is_5800x3d or is_low_core_cpu or gpu.arch is GpuArch.RDNA4:
+        causes: list[str] = []
+        if cpu.is_5800x3d:
+            causes.append("Ryzen 5800X3D CPUs")
+        elif is_low_core_cpu:
+            causes.append(f"{cpu.physical_cores}-core CPUs")
+        if gpu.arch is GpuArch.RDNA4:
+            causes.append("AMD RDNA 4 (RX 9000) GPUs")
+        why = (
+            f"Cross-queue submission joining can hurt FPS on {' and '.join(causes)} — "
+            "turning it off restricts joining to one queue at a time."
+        )
+        add("VICTORY_CROSS_QUEUE_JOIN", "0", why)
+
+    if cpu.is_dual_ccd_x3d or cpu.is_hybrid_intel:
+        add(
+            "VICTORY_CORES",
+            "fast",
+            f"Pins game threads to the fastest / high-L3 cores on your {cpu.model} while leaving background threads free.",
+        )
+
+    # --- RAM-Aware Recommendations ---
+    if 0 < ram_gib <= 18.5:
+        add(
+            "VICTORY_STAGING_LINGER_MB",
+            "0",
+            "Reclaims texture upload staging RAM immediately to prevent OOM kills on ≤18 GiB RAM hosts.",
+        )
+        add(
+            "KEEP_FREE",
+            "2048" if ram_gib <= 16.5 else "4096",
+            "Leaves enough headroom for the game's systemd MemoryMax cap on 16 GB RAM PCs.",
+        )
+        if not any(r.key == "CONSOLE" and r.recommended == "series-s" for r in recs):
+            add(
+                "VICTORY_TILE_HEAP_MB",
+                "3977",
+                "Uses Series S's 3977 MiB streaming heap (~2.2 GiB less RAM) to avoid swapping on 16 GB hosts.",
+            )
+
+    return RecommendationPlan(
+        profile=profile,
+        tier_label=tier_label,
+        advisories=tuple(advisories),
+        recommendations=tuple(recs),
+    )
+
+
+def generate_larp_recommendations(
+    profile: HardwareProfile,
+    doc: RunConfDocument | None = None,
+    *,
+    power_profile: str = "",
+) -> RecommendationPlan:
+    """Compute LaLarp-native advisories and tuning recommendations."""
+    gpu = profile.gpu
+    cpu = profile.cpu
+    ram_gib = profile.ram_gib
+    vram_gib = gpu.vram_mib / 1024.0
+    explicit = doc.explicit if doc is not None else {}
+
+    advisories: list[HardwareAdvisory] = []
+    recs: list[SettingRecommendation] = []
+
+    def add(key: str, value: str, reason: str) -> None:
+        recs.append(
+            SettingRecommendation(
+                key=key,
+                recommended=value,
+                current=explicit.get(key),
+                reason=reason,
+            )
+        )
+
+    # --- Power Profile Advisory (mirrors larp.sh) ---
+    pp = power_profile.strip().lower()
+    if pp == "power-saver":
+        advisories.append(
+            HardwareAdvisory(
+                severity="error",
+                title="CPU Power Profile is set to power-saver",
+                detail="powerprofilesctl reports 'power-saver', which caps CPU boost clocks and drops FPS. Switch to 'performance' before playing.",
+            )
+        )
+    elif pp == "balanced":
+        advisories.append(
+            HardwareAdvisory(
+                severity="warning",
+                title="CPU Power Profile is set to balanced",
+                detail="Switch to 'performance' (powerprofilesctl set performance) to prevent CPU throttling in heavy downtown scenes.",
+            )
+        )
+
+    # --- GPU / Architecture Advisories ---
+    if gpu.vendor is GpuVendor.NVIDIA:
+        advisories.append(
+            HardwareAdvisory(
+                severity="info",
+                title=f"NVIDIA GPU detected ({gpu.model})",
+                detail=(
+                    "LaLarp supports NVIDIA via Proton/vkd3d-proton with DLSS upscaling & Frame Generation. "
+                    "Use LARP_UPSCALER=dlss and keep LARP_WINE_NO_SPARSE=1 (default on non-AMD under Wine)."
+                ),
+            )
+        )
+    elif gpu.vendor is GpuVendor.AMD and gpu.rebar is RebarStatus.DISABLED:
+        advisories.append(
+            HardwareAdvisory(
+                severity="warning",
+                title="Resizable BAR appears to be OFF",
+                detail=(
+                    f"Only {gpu.vis_vram_mib} MiB of {gpu.vram_mib} MiB VRAM is CPU-visible. "
+                    "Enable 'Resizable BAR' / 'Above 4G Decoding' in your BIOS for smoother streaming and higher FPS."
+                ),
+            )
+        )
+
+    if gpu.arch is GpuArch.RDNA4:
+        advisories.append(
+            HardwareAdvisory(
+                severity="info",
+                title="AMD RDNA 4 (RX 9000 Series) detected",
+                detail=(
+                    "Use FSR 3.1/4 via LaLarp; if a frame-gen or shader update yields a black screen, try wave_lanes=32 "
+                    "(LARP_HOST_MAX_WAVE=32) or fsr_fg_version=3.1 in options.ini."
+                ),
+            )
+        )
+    elif gpu.arch is GpuArch.RDNA2:
+        advisories.append(
+            HardwareAdvisory(
+                severity="info",
+                title="AMD RDNA 2 (RX 6000 Series) detected",
+                detail=(
+                    "LaLarp enables heap_first_lane automatically on RDNA 2 under Wine to prevent device-removed crashes."
+                ),
+            )
+        )
+
+    if 0 < ram_gib <= 18.5:
+        advisories.append(
+            HardwareAdvisory(
+                severity="warning",
+                title=f"Compact System Memory ({profile.ram_gb_label})",
+                detail="Consider Xbox Series S profile (CONSOLE=series-s) or lowering stream_budget to avoid OOM pressure.",
+            )
+        )
+
+    # --- Recommendations ---
+    if vram_gib >= 14.5:
+        tier_label = f"High-VRAM Performance ({gpu.vram_gb_label} {gpu.vendor.value})"
+        target_res = normalize_output_resolution(profile.display_resolution, max_height=1440)
+        add("CONSOLE", "series-x", f"{gpu.vram_gb_label} VRAM fits Xbox Series X assets cleanly.")
+        add("LARP_RESOLUTION", target_res, f"Matches your {profile.display_resolution or target_res} display for crisp 60 FPS pacing.")
+        add("LARP_FRAME_RATE", "60", "Targets 60 FPS cap in larp.sh.")
+        if gpu.vendor is GpuVendor.NVIDIA:
+            add("LARP_UPSCALER", "dlss", "Uses NVIDIA DLSS Super Resolution.")
+            add("LARP_UPSCALER_SCALE", "0.667", "DLSS Quality (0.667×) balances crisp image quality and frame time.")
+        else:
+            add("LARP_UPSCALER", "fsr", "Uses AMD FSR 4 / FSR 3.1 instead of the title's built-in 2/3 scaler.")
+            add("LARP_UPSCALER_SCALE", "0.77" if target_res == "2560x1440" else "0.667", "FSR Ultra Quality (0.77×) at 1440p or Quality (0.667×) at 4K.")
+            add("TRANSFER_QUEUE", "1", "Enables RADV's SDMA transfer queue for faster DMA buffer copies.")
+    elif vram_gib >= 9.5:
+        tier_label = f"Balanced VRAM ({gpu.vram_gb_label} {gpu.vendor.value})"
+        target_res = normalize_output_resolution(profile.display_resolution, max_height=1440)
+        add("CONSOLE", "series-x", "Series X profile with moderated streaming budget fits 10–12 GB VRAM.")
+        add("LARP_RESOLUTION", target_res, f"Targets {target_res} for steady frame times.")
+        add("LARP_FRAME_RATE", "60", "60 FPS target cap.")
+        add("LARP_UPSCALER", "dlss" if gpu.vendor is GpuVendor.NVIDIA else "fsr", "Hardware-accelerated upscaling.")
+        add("LARP_UPSCALER_SCALE", "0.667", "Quality (0.667×) scale.")
+        add("STREAM_BUDGET", "3000", "Caps texture streaming budget to 3000 MB to prevent VRAM exhaustion.")
+    else:
+        tier_label = f"Compact VRAM ({gpu.vram_gb_label})"
+        add("CONSOLE", "series-s", "Xbox Series S profile cuts both VRAM and system RAM requirements.")
+        add("LARP_RESOLUTION", "1920x1080", "1080p output maximizes headroom on ≤8 GB cards.")
+        add("LARP_FRAME_RATE", "40", "40 FPS cap provides even frame pacing on compact GPUs.")
+        add("LARP_UPSCALER", "dlss" if gpu.vendor is GpuVendor.NVIDIA else "fsr", "Upscaling enabled.")
+        add("LARP_UPSCALER_SCALE", "0.58", "Balanced (0.58×) render scale.")
+        add("STREAM_BUDGET", "2000", "Keeps texture streaming within 2000 MB.")
+
+    if gpu.arch is GpuArch.RDNA2:
+        add("LARP_HEAP_FIRST_LANE", "1", "Scalarizes pixel shader descriptor heap indices to prevent RDNA 2 device-removed crashes.")
+
+    return RecommendationPlan(
+        profile=profile,
+        tier_label=tier_label,
+        advisories=tuple(advisories),
+        recommendations=tuple(recs),
+    )

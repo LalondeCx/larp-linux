@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.0"/>
+  <requires lib="libadwaita" version="1.0"/>
+  <object class="AdwShortcutsDialog" id="shortcuts_dialog">
+    <child>
+      <object class="AdwShortcutsSection">
+        <property name="title">General</property>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title">Main Menu</property>
+            <property name="accelerator">F10</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title">Refresh Status</property>
+            <property name="accelerator">&lt;Control&gt;r</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title">Keyboard Shortcuts</property>
+            <property name="accelerator">&lt;Control&gt;question</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title">Quit</property>
+            <property name="accelerator">&lt;Control&gt;q</property>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="AdwShortcutsSection">
+        <property name="title">Game &amp; Benchmarks</property>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title">Start or Stop Game</property>
+            <property name="accelerator">&lt;Control&gt;p</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title">Open Benchmarks</property>
+            <property name="accelerator">&lt;Control&gt;b</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title">Search Configuration</property>
+            <property name="accelerator">&lt;Control&gt;f</property>
+          </object>
+        </child>
+      </object>
+    </child>
+  </object>
+</interface>

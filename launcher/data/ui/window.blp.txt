@@ -1,0 +1,309 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $VictoryLauncherWindow: Adw.ApplicationWindow {
+  title: "LaLarp";
+  default-width: 1260;
+  default-height: 820;
+  width-request: 380;
+  height-request: 360;
+
+  Adw.Breakpoint {
+    condition ("max-width: 680sp")
+
+    setters {
+      split_view.collapsed: true;
+      sidebar.mode: page;
+    }
+  }
+
+  content: Adw.ToastOverlay toast_overlay {
+    Adw.NavigationSplitView split_view {
+      min-sidebar-width: 228;
+      max-sidebar-width: 280;
+      sidebar-width-fraction: 0.22;
+
+      sidebar: Adw.NavigationPage {
+        title: "LaLarp";
+
+        Adw.ToolbarView {
+          [top]
+          Adw.HeaderBar {
+            [end]
+            MenuButton primary_menu_button {
+              primary: true;
+              icon-name: "open-menu-symbolic";
+              tooltip-text: "Main Menu";
+              menu-model: primary_menu;
+            }
+          }
+
+          [top]
+          Box sidebar_brand_box {
+            orientation: horizontal;
+            spacing: 10;
+
+            styles [
+              "lalarp-brand-banner",
+            ]
+
+            Image brand_icon {
+              icon-name: "io.github.tim_van_oudheusden.Xmemlauncher";
+              pixel-size: 36;
+              valign: center;
+            }
+
+            Box {
+              orientation: vertical;
+              spacing: 2;
+              hexpand: true;
+              valign: center;
+
+              Box {
+                orientation: horizontal;
+                spacing: 6;
+
+                Label {
+                  label: "LaLarp";
+                  xalign: 0;
+
+                  styles [
+                    "lalarp-brand-title",
+                  ]
+                }
+
+                Label sidebar_version_chip {
+                  label: "v0.1.0";
+                  valign: center;
+
+                  styles [
+                    "lalarp-version-chip",
+                  ]
+                }
+              }
+
+              Label sidebar_brand_sub {
+                label: "LarpPatched Workspace";
+                xalign: 0;
+                ellipsize: end;
+
+                styles [
+                  "lalarp-brand-sub",
+                ]
+              }
+            }
+          }
+
+          content: Adw.Sidebar sidebar {
+            activated => $on_sidebar_activated();
+
+            styles [
+              "lalarp-sidebar",
+            ]
+
+            Adw.SidebarSection {
+              title: "Play & Analyze";
+
+              Adw.SidebarItem dashboard_item {
+                title: "Play & Status";
+                icon-name: "media-playback-start-symbolic";
+              }
+
+              Adw.SidebarItem benchmark_item {
+                title: "Benchmarks";
+                icon-name: "power-profile-performance-symbolic";
+              }
+            }
+
+            Adw.SidebarSection {
+              title: "Configure";
+
+              Adw.SidebarItem settings_item {
+                title: "LaLarp Settings";
+                icon-name: "preferences-system-symbolic";
+              }
+
+              Adw.SidebarItem gamescope_item {
+                title: "Gamescope";
+                icon-name: "video-display-symbolic";
+              }
+            }
+
+            Adw.SidebarSection {
+              title: "System & Build";
+
+              Adw.SidebarItem prepare_item {
+                title: "Build & Toolchain";
+                icon-name: "system-run-symbolic";
+              }
+
+              Adw.SidebarItem cache_item {
+                title: "Shaders & Cache";
+                icon-name: "drive-harddisk-symbolic";
+              }
+
+              Adw.SidebarItem hardware_item {
+                title: "Hardware & Tuning";
+                icon-name: "computer-symbolic";
+              }
+            }
+
+            Adw.SidebarSection {
+              title: "Workspace";
+
+              Adw.SidebarItem workspace_item {
+                title: "Upkeep & Backups";
+                icon-name: "folder-templates-symbolic";
+              }
+            }
+          };
+        }
+      };
+
+      content: Adw.NavigationPage content_page {
+        title: "Play & Status";
+
+        Adw.ToolbarView {
+          [top]
+          Adw.HeaderBar {
+            [start]
+            Box status_pill_box {
+              spacing: 6;
+              valign: center;
+
+              Label running_badge {
+                label: "Stopped";
+                valign: center;
+
+                styles [
+                  "status-pill",
+                  "pill-neutral",
+                  "caption-heading",
+                ]
+              }
+
+              Label header_version_badge {
+                label: "";
+                valign: center;
+                visible: false;
+
+                styles [
+                  "status-pill",
+                  "pill-accent",
+                  "caption-heading",
+                ]
+              }
+
+              Label header_gpu_badge {
+                label: "";
+                valign: center;
+                visible: false;
+
+                styles [
+                  "status-pill",
+                  "pill-cyan",
+                  "caption-heading",
+                ]
+              }
+            }
+
+            [end]
+            Button refresh_button {
+              icon-name: "view-refresh-symbolic";
+              tooltip-text: "Refresh Status (Ctrl+R)";
+              action-name: "win.refresh";
+            }
+          }
+
+          [top]
+          Adw.Banner host_access_banner {
+            title: "Host command access is unavailable — Flatpak needs --talk-name=org.freedesktop.Flatpak.";
+            revealed: false;
+          }
+
+          content: Stack content_stack {
+            transition-type: crossfade;
+
+            styles [
+              "lalarp-content",
+            ]
+
+            StackPage {
+              name: "dashboard";
+              child: Box dashboard_slot {
+                orientation: vertical;
+              };
+            }
+
+            StackPage {
+              name: "benchmark";
+              child: Box benchmark_slot {
+                orientation: vertical;
+              };
+            }
+
+            StackPage {
+              name: "settings";
+              child: Box settings_slot {
+                orientation: vertical;
+              };
+            }
+
+            StackPage {
+              name: "gamescope";
+              child: Box gamescope_slot {
+                orientation: vertical;
+              };
+            }
+
+            StackPage {
+              name: "prepare";
+              child: Box prepare_slot {
+                orientation: vertical;
+              };
+            }
+
+            StackPage {
+              name: "cache";
+              child: Box cache_slot {
+                orientation: vertical;
+              };
+            }
+
+            StackPage {
+              name: "hardware";
+              child: Box hardware_slot {
+                orientation: vertical;
+              };
+            }
+
+            StackPage {
+              name: "workspace";
+              child: Box workspace_slot {
+                orientation: vertical;
+              };
+            }
+          };
+        }
+      };
+    }
+  };
+}
+
+menu primary_menu {
+  section {
+    item ("_Select Workspace Folder…", "win.choose-repo")
+    item ("_Open Saves & Data Folder", "win.open-profile-dir")
+    item ("_Reload Config from Disk", "win.reload-conf")
+  }
+
+  section {
+    item ("Create _Diagnostic Report", "win.diagnostic-report")
+    item ("Package _LaLarp Logs (zip-logs)", "win.zip-logs")
+  }
+
+  section {
+    item ("_Keyboard Shortcuts", "app.shortcuts")
+    item ("_About LaLarp", "app.about")
+  }
+}

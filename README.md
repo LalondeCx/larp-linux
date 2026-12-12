@@ -146,6 +146,19 @@ cargo build --release -p larp
 
 ---
 
+## Launcher (GUI)
+
+`launcher/` holds the LaLarp launcher, a GTK 4 / Libadwaita app built on the [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) launcher by Tim van Oudheusden. It starts and configures LaLarp, edits `options.ini` and the play script in place, manages shaders and builds, and runs the benchmark suite with live GPU telemetry.
+
+```sh
+./launch-gui.sh          # open the launcher
+./launch-gui.sh --play   # start straight away, no window
+```
+
+See [launcher/README.md](launcher/README.md). Helper scripts for benchmarks live in `tools/`; `play-lalarp.sh` is the example play script the launcher edits.
+
+---
+
 ## Credits & License
 
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (`GPL-3.0-or-later`).
@@ -156,6 +169,7 @@ cargo build --release -p larp
 - **[VIctory-Linux](https://github.com/LloydNicholson/VIctory-Linux)** by Lloyd Nicholson and contributors (`GPL-3.0-or-later`): the Proton launch approach of `scripts/linux/`, the page mapping without the wineserver (`crates/larp-hle/unix/larp_pages.rs`, from its `victory_pages.rs`) and the RADV face workaround (`scripts/linux/mesa/radv-cu-mode.patch.txt`, a patch to [Mesa](https://gitlab.freedesktop.org/mesa/mesa), MIT).
 - **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** PR [#553](https://github.com/gamingwithhomie/larp/pull/553) by dot-mike (`GPL-3.0-or-later`): the tint lookup that no longer spins on a missing key (`hooks::tint_lookup_exit`).
 - Credited by VIctory-Linux for the tree its Linux work grew on: **[VIctory-7900XTX](https://github.com/avatarmanz/VIctory-7900XTX)** by avatarmanz and the reporters on its tracker whose Linux findings (issues #13, #59, #111) pointed the way; **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**, **[DexNom/VIctory](https://github.com/DexNom/VIctory)**, **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**, **[FQY55kai/ZJOU-VICTORY](https://github.com/FQY55kai/ZJOU-VICTORY)**, **[myokex/victory-amd](https://github.com/myokex/victory-amd)**, **Geckomacabre**, **cxy0072019-sketch** and **tippythetaidum** (the d16 face fix).
+- **[VIctory-xmem](https://github.com/lobomfz/VIctory-xmem)** by Tim van Oudheusden and contributors (`GPL-3.0-or-later`): the base of the GTK 4 / Libadwaita launcher in `launcher/` (its application skeleton, settings editing and Benchmarks tab), reworked here as the LaLarp launcher; the in-game benchmark runner was ported from it too.
 - `scripts/linux/build-vkd3d.sh` and `build-radv.sh` fetch and build [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) (LGPL-2.1) and Mesa locally; neither is part of this repository.
 
 LaLarp's Linux changes were made with [Claude Code](https://claude.com/claude-code).
