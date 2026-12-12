@@ -1,4 +1,25 @@
+<div align="center">
+
+<img src="docs/images/lalarp-logo.svg" width="128" height="128" alt="LaLarp logo">
+
 # LaLarp
+
+**larp on Linux** — Proton, vkd3d-proton and RADV, with a native GTK 4 launcher.
+
+![Platform](https://img.shields.io/badge/platform-Linux-7c5cff?style=for-the-badge)
+![Language](https://img.shields.io/badge/rust-b04cf0?style=for-the-badge&logo=rust&logoColor=white)
+![GPU](https://img.shields.io/badge/AMD%20RADV-e8488a?style=for-the-badge)
+![Launcher](https://img.shields.io/badge/GTK%204%20%C2%B7%20Libadwaita-2fd3b0?style=for-the-badge&logoColor=white)
+
+<br>
+
+<img src="docs/images/launcher-gui.png" width="860" alt="The LaLarp launcher: benchmark suite, live GPU telemetry and results">
+
+<sub>The LaLarp launcher: one-click benchmark runs, live GPU telemetry, frame pacing and run-to-run comparison.</sub>
+
+</div>
+
+---
 
 LaLarp is larp on Linux: a fork of [larp-amd](https://github.com/iceboerg00/larp-amd), which builds on larp
 (Community Enhanced Fork). Below is larp-amd's README, with LaLarp's Linux notes added.
@@ -7,10 +28,12 @@ A modified version of [VIctory](https://github.com/Marvisak/VIctory), a
 compatibility layer that runs an Xbox Series title natively on Windows from
 files the user supplies.
 
-**This repository contains no game files, code or assets.** You need your own
-copy of the game. It is not affiliated with or endorsed by the game's
-developer or publisher.
+> [!IMPORTANT]
+> **This repository contains no game files, code or assets.** You need your own
+> copy of the game. It is not affiliated with or endorsed by the game's
+> developer or publisher.
 
+> [!NOTE]
 > **LaLarp** adds running on **Linux** (Proton, vkd3d-proton, RADV) to
 > [iceboerg00/larp-amd](https://github.com/iceboerg00/larp-amd): see
 > [scripts/linux/README.md](scripts/linux/README.md). Its Linux parts are adapted
